@@ -1,0 +1,7 @@
+# Build output
+/go-chat-system-design
+
+# Local environment files
+.env
+.env.*
+!.env.example
