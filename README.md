@@ -229,7 +229,7 @@ Settled against the current `go-auth-api-system-design` implementation. These de
 | --- | --- |
 | Repo scaffold and project plan | In progress |
 | Design decisions | Settled (Stage 0) |
-| Go app, config, and health endpoint | Not started |
+| Go app, config, and health endpoint | In progress |
 | Schema and migrations | Not started |
 | Auth integration and profile setup | Not started |
 | Direct and group conversations | Not started |
