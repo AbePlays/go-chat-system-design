@@ -1,25 +1,41 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/AbePlays/go-chat-system-design/internal/server"
 )
 
-func listenAddr() string {
+func listenAddr() (string, error) {
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8080"
+		return ":8080", nil
 	}
-	return ":" + port
+
+	portNumber, err := strconv.Atoi(port)
+	if err != nil {
+		return "", fmt.Errorf("PORT must be a number: %w", err)
+	}
+	if portNumber < 1 || portNumber > 65535 {
+		return "", fmt.Errorf("PORT must be between 1 and 65535")
+	}
+
+	return ":" + port, nil
 }
 
 func main() {
+	addr, err := listenAddr()
+	if err != nil {
+		log.Fatalf("invalid PORT: %v", err)
+	}
+
 	c := server.Config{
-		Addr:              listenAddr(),
+		Addr:              addr,
 		IdleTimeout:       time.Minute,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
