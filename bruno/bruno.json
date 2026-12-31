@@ -1,0 +1,6 @@
+{
+  "version": "1",
+  "name": "go-chat-system-design",
+  "type": "collection",
+  "ignore": ["node_modules", ".git"]
+}

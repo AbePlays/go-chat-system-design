@@ -230,14 +230,14 @@ Settled against the current `go-auth-api-system-design` implementation. These de
 | Repo scaffold and project plan | In progress |
 | Design decisions | Settled (Stage 0) |
 | Go app, config, and health endpoint | In progress |
-| Schema and migrations | Not started |
+| Schema and migrations | In progress |
 | Auth integration and profile setup | Not started |
 | Direct and group conversations | Not started |
 | Message history and persistence | Not started |
 | WebSocket delivery and reconnect | Not started |
 | Server-rendered UI | Not started |
-| Tests and Bruno collection | Not started |
-| Docker and deployment | Not started |
+| Tests and Bruno collection | In progress |
+| Docker and deployment | In progress |
 
 ## Build Stages
 
