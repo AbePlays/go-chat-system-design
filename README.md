@@ -271,14 +271,19 @@ Build the browser UI using the established project design language, verify flows
 
 ## Local Development (Planned)
 
-The intended local workflow will follow the other Go system design projects:
+Start the app and PostgreSQL with Docker Compose:
 
 ```bash
 make compose-up
-make run
 ```
 
-Exact commands, environment variables, Bruno requests, and deployment instructions will be added as those pieces are implemented.
+Stop the containers with:
+
+```bash
+make compose-down
+```
+
+The app applies pending SQL migrations during startup. The local PostgreSQL connection settings are defined in `compose.yml`; do not use those development credentials in production.
 
 ## License
 
