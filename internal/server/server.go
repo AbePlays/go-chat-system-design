@@ -7,6 +7,7 @@ import (
 
 type Config struct {
 	Addr              string
+	DatabaseUrl       string
 	IdleTimeout       time.Duration
 	ReadHeaderTimeout time.Duration
 }
