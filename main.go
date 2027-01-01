@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -33,13 +32,12 @@ func listenAddr() (string, error) {
 	return ":" + port, nil
 }
 
-func readDatabaseUrl() (string, error) {
-	dbUrl := os.Getenv("DATABASE_URL")
-	if dbUrl == "" {
-		return "", errors.New("no DATABASE_URL provided")
+func requiredEnv(name string) (string, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return "", fmt.Errorf("%s is required", name)
 	}
-
-	return dbUrl, nil
+	return value, nil
 }
 
 func main() {
@@ -48,13 +46,43 @@ func main() {
 		log.Fatalf("invalid PORT: %v", err)
 	}
 
-	dbUrl, err := readDatabaseUrl()
+	dbUrl, err := requiredEnv("DATABASE_URL")
 	if err != nil {
 		log.Fatalf("invalid DATABASE_URL: %v", err)
 	}
 
+	authServiceUrl, err := requiredEnv("AUTH_SERVICE_URL")
+	if err != nil {
+		log.Fatalf("invalid AUTH_SERVICE_URL: %v", err)
+	}
+
+	authBrowserUrl, err := requiredEnv("AUTH_BROWSER_URL")
+	if err != nil {
+		log.Fatalf("invalid AUTH_BROWSER_URL: %v", err)
+	}
+
+	authClientId, err := requiredEnv("AUTH_CLIENT_ID")
+	if err != nil {
+		log.Fatalf("invalid AUTH_CLIENT_ID: %v", err)
+	}
+
+	authClientSecret, err := requiredEnv("AUTH_CLIENT_SECRET")
+	if err != nil {
+		log.Fatalf("invalid AUTH_CLIENT_SECRET: %v", err)
+	}
+
+	authCallbackUrl, err := requiredEnv("AUTH_CALLBACK_URL")
+	if err != nil {
+		log.Fatalf("invalid AUTH_CALLBACK_URL: %v", err)
+	}
+
 	c := server.Config{
 		Addr:              addr,
+		AuthCallbackUrl:   authCallbackUrl,
+		AuthBrowserUrl:    authBrowserUrl,
+		AuthClientId:      authClientId,
+		AuthClientSecret:  authClientSecret,
+		AuthServiceUrl:    authServiceUrl,
 		DatabaseUrl:       dbUrl,
 		IdleTimeout:       time.Minute,
 		ReadHeaderTimeout: 5 * time.Second,
