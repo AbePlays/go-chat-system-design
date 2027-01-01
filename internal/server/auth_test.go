@@ -26,8 +26,11 @@ func (s *fakeSessionStore) Create(_ context.Context, userID string, _ time.Durat
 	return s.token, nil
 }
 
-func (s *fakeSessionStore) Get(context.Context, string) (string, error) {
-	return "", nil
+func (s *fakeSessionStore) Get(_ context.Context, token string) (string, error) {
+	if s.token == "" || token != s.token {
+		return "", session.ErrNotFound
+	}
+	return s.userID, nil
 }
 
 func (s *fakeSessionStore) Delete(_ context.Context, token string) error {
@@ -153,6 +156,83 @@ func TestAuthLogoutRevokesSessionAndExpiresCookie(t *testing.T) {
 	if !expired {
 		t.Fatal("logout did not expire the chat session cookie")
 	}
+}
+
+func TestNewHandlerProtectsIndexAndKeepsHealthPublic(t *testing.T) {
+	sessions := &fakeSessionStore{userID: "user-123", token: "valid-token"}
+	handler := NewHandler(Config{}, sessions)
+
+	tests := []struct {
+		name       string
+		path       string
+		cookie     *http.Cookie
+		wantStatus int
+	}{
+		{name: "index requires a session", path: "/", wantStatus: http.StatusUnauthorized},
+		{
+			name:       "index accepts a valid session",
+			path:       "/",
+			cookie:     &http.Cookie{Name: chatSessionCookieName, Value: "valid-token"},
+			wantStatus: http.StatusOK,
+		},
+		{name: "health is public", path: "/healthz", wantStatus: http.StatusOK},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			if test.cookie != nil {
+				request.AddCookie(test.cookie)
+			}
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d", recorder.Code, test.wantStatus)
+			}
+		})
+	}
+}
+
+func TestMeRequiresSessionAndReturnsUserID(t *testing.T) {
+	sessions := &fakeSessionStore{userID: "user-123", token: "valid-token"}
+	handler := NewHandler(Config{}, sessions)
+
+	t.Run("rejects missing session", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/me", nil)
+		recorder := httptest.NewRecorder()
+
+		handler.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("returns authenticated user ID", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/me", nil)
+		request.AddCookie(&http.Cookie{Name: chatSessionCookieName, Value: "valid-token"})
+		recorder := httptest.NewRecorder()
+
+		handler.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+		}
+		if contentType := recorder.Header().Get("Content-Type"); contentType != "application/json" {
+			t.Fatalf("Content-Type = %q, want application/json", contentType)
+		}
+
+		var payload struct {
+			UserID string `json:"user_id"`
+		}
+		if err := json.NewDecoder(recorder.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode /me response: %v", err)
+		}
+		if payload.UserID != "user-123" {
+			t.Fatalf("user_id = %q, want user-123", payload.UserID)
+		}
+	})
 }
 
 func TestAuthCallbackPersistsSessionInRedis(t *testing.T) {

@@ -2,8 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
+
+	"github.com/AbePlays/go-chat-system-design/internal/session"
 )
 
 const chatSessionTTL = 24 * time.Hour
@@ -36,7 +40,8 @@ func NewHandler(c Config, sessions SessionStore) http.Handler {
 	h := Handler{config: c, sessions: sessions}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", HealthzHandler)
-	mux.HandleFunc("GET /{$}", IndexHandler)
+	mux.Handle("GET /{$}", h.requireAuth(http.HandlerFunc(IndexHandler)))
+	mux.Handle("GET /me", h.requireAuth(http.HandlerFunc(MeHandler)))
 
 	// auth
 	mux.HandleFunc("GET /auth/start", h.HandleAuthStart)
@@ -44,6 +49,33 @@ func NewHandler(c Config, sessions SessionStore) http.Handler {
 	mux.HandleFunc("POST /auth/logout", h.HandleAuthLogout)
 
 	return mux
+}
+
+func (h *Handler) requireAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie(chatSessionCookieName)
+		if err != nil {
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+
+		userID, err := h.sessions.Get(r.Context(), cookie.Value)
+		if errors.Is(err, session.ErrNotFound) {
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		if err != nil {
+			http.Error(w, "could not validate chat session", http.StatusServiceUnavailable)
+			return
+		}
+		if userID == "" {
+			http.Error(w, "could not validate chat session", http.StatusServiceUnavailable)
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), userIDContextKey{}, userID)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 func IndexHandler(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +88,19 @@ func HealthzHandler(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
+func MeHandler(w http.ResponseWriter, r *http.Request) {
+	userId, ok := AuthenticatedUserID(r.Context())
+	if !ok {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(map[string]string{"user_id": userId}); err != nil {
+		return
+	}
+}
+
 func NewServer(c Config, sessions SessionStore) *http.Server {
 	return &http.Server{
 		Addr:              c.Addr,
@@ -63,4 +108,11 @@ func NewServer(c Config, sessions SessionStore) *http.Server {
 		IdleTimeout:       c.IdleTimeout,
 		ReadHeaderTimeout: c.ReadHeaderTimeout,
 	}
+}
+
+type userIDContextKey struct{}
+
+func AuthenticatedUserID(ctx context.Context) (string, bool) {
+	userId, ok := ctx.Value(userIDContextKey{}).(string)
+	return userId, ok
 }
