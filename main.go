@@ -13,6 +13,7 @@ import (
 
 	"github.com/AbePlays/go-chat-system-design/internal/database"
 	"github.com/AbePlays/go-chat-system-design/internal/server"
+	"github.com/AbePlays/go-chat-system-design/internal/session"
 )
 
 func listenAddr() (string, error) {
@@ -49,6 +50,11 @@ func main() {
 	dbUrl, err := requiredEnv("DATABASE_URL")
 	if err != nil {
 		log.Fatalf("invalid DATABASE_URL: %v", err)
+	}
+
+	redisUrl, err := requiredEnv("REDIS_URL")
+	if err != nil {
+		log.Fatalf("invalid REDIS_URL: %v", err)
 	}
 
 	authServiceUrl, err := requiredEnv("AUTH_SERVICE_URL")
@@ -97,7 +103,13 @@ func main() {
 	}
 	defer db.Close()
 
-	httpServer := server.NewServer(c)
+	sessions, err := session.Open(ctx, redisUrl)
+	if err != nil {
+		log.Fatalf("failed to connect to Redis: %v", err)
+	}
+	defer sessions.Close()
+
+	httpServer := server.NewServer(c, sessions)
 	log.Printf("chat server listening on %s", c.Addr)
 
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -58,16 +58,16 @@ The chat app owns profiles and chat data. The auth service remains responsible f
 flowchart LR
   B[Browser] -->|HTML / HTTP| A[Go App: UI + API]
   B <-->|WebSocket| A
-  A -->|Validate session| AUTH[Go Auth API]
+  A -->|Redeem one-time code| AUTH[Go Auth API]
   A --> PG[(PostgreSQL)]
-  A -. optional presence / fan-out coordination .-> R[(Redis)]
+  A -->|Store chat sessions with TTL| R[(Redis)]
 ```
 
-**Initial deployment assumption:** one Go app instance. PostgreSQL stores all durable state. Redis is optional in the first implementation and can support presence or cross-instance event fan-out later. The app must not depend on Redis to preserve messages.
+**Initial deployment assumption:** one Go app instance. PostgreSQL stores all durable chat data. Redis stores chat sessions with a TTL; it is not the source of truth for messages or membership. Distributed fan-out and presence are deferred.
 
 ### Message flow
 
-1. The browser establishes an authenticated WebSocket using the existing auth session.
+1. The browser establishes an authenticated WebSocket using its chat-owned session cookie.
 2. The client sends a message with a client-generated idempotency key.
 3. The server validates membership and writes the message to PostgreSQL.
 4. The server acknowledges the stored message and delivers it to connected conversation members.
@@ -244,7 +244,7 @@ Settled against the current `go-auth-api-system-design` implementation. These de
 
 ### Stage 0 – Design Settled
 
-The auth handoff, username policy, conversation and membership rules, message constraints, pagination, unread cursor, WebSocket events, and single-instance topology are settled above. Before chat authentication can be implemented, add the one-time authorization code issue and exchange endpoints to the auth API as specified in Design Decisions.
+The auth handoff, username policy, conversation and membership rules, message constraints, pagination, unread cursor, WebSocket events, and single-instance topology are settled above. The auth API one-time authorization-code issue and exchange endpoints are implemented; chat uses them to create its own Redis-backed sessions.
 
 ### Stage 1 – Service Foundation
 
@@ -252,7 +252,7 @@ Create the Go server structure, strict environment config, Postgres connection, 
 
 ### Stage 2 – Identity and Profiles
 
-Implement the auth API one-time code issue/exchange flow first. Then create chat sessions, protect chat routes, create a profile on first visit, and implement username selection and exact lookup.
+Create chat sessions from successful auth-code exchanges, protect chat routes, create a profile on first visit, and implement username selection and exact lookup.
 
 ### Stage 3 – Conversations
 
@@ -268,20 +268,22 @@ Add authenticated WebSockets, message acknowledgements, live fan-out within one 
 
 ### Stage 6 – UI and Deployment
 
-Build the browser UI using the established project design language, verify flows with Bruno and browser use, and deploy using managed PostgreSQL plus the chosen hosting platform. Add Redis only when the deployment topology needs it.
+Build the browser UI using the established project design language, verify flows with Bruno and browser use, and deploy using managed PostgreSQL and Redis-compatible storage.
 
-## Local Development (Planned)
+## Local Development
 
-Start the app and PostgreSQL with Docker Compose:
+Register a chat client with the auth service and allow the exact callback URL `http://localhost:8081/auth/callback`. Provide its client ID and secret in a local environment file, then start the app, PostgreSQL, and Redis:
 
 ```bash
-make compose-up
+docker compose --env-file .env.chat-auth up --build
 ```
+
+The environment file must define `AUTH_CLIENT_ID` and `AUTH_CLIENT_SECRET`; do not commit it. The app opens at `http://localhost:8081`, and sign-in starts at `http://localhost:8081/auth/start`. The browser uses the auth service at `http://localhost:8080`; the chat container reaches it through `host.docker.internal`.
 
 Stop the containers with:
 
 ```bash
-make compose-down
+docker compose --env-file .env.chat-auth down
 ```
 
 The app applies pending SQL migrations during startup. The local PostgreSQL connection settings are defined in `compose.yml`; do not use those development credentials in production.

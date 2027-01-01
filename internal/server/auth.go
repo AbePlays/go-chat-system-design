@@ -149,8 +149,47 @@ func (h *Handler) HandleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sessionToken, err := h.sessions.Create(r.Context(), result.UserID, chatSessionTTL)
+	if err != nil {
+		http.Error(w, "could not create chat session", http.StatusInternalServerError)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     chatSessionCookieName,
+		Value:    sessionToken,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(chatSessionTTL / time.Second),
+	})
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte("Authentication succeeded.\n"))
+	_, _ = w.Write([]byte("Authentication succeeded. Chat session created.\n"))
+}
+
+func (h *Handler) HandleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	secure := strings.HasPrefix(strings.ToLower(h.config.AuthCallbackUrl), "https://")
+	cookie, err := r.Cookie(chatSessionCookieName)
+	if err == nil {
+		if err := h.sessions.Delete(r.Context(), cookie.Value); err != nil {
+			http.Error(w, "could not end chat session", http.StatusInternalServerError)
+			return
+		}
+	} else if err != http.ErrNoCookie {
+		http.Error(w, "invalid chat session cookie", http.StatusBadRequest)
+		return
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     chatSessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func expireAuthCookies(w http.ResponseWriter, secure bool) {
