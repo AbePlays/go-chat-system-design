@@ -44,6 +44,7 @@ func NewHandler(c Config, db *sql.DB, sessions SessionStore) http.Handler {
 	mux.HandleFunc("GET /healthz", HealthzHandler)
 	mux.Handle("GET /{$}", h.requireAuth(http.HandlerFunc(IndexHandler)))
 	mux.Handle("GET /me", h.requireAuth(http.HandlerFunc(MeHandler)))
+	mux.Handle("PUT /me/username", h.requireAuth(http.HandlerFunc(h.UpdateProfileHandler)))
 
 	// auth
 	mux.HandleFunc("GET /auth/start", h.HandleAuthStart)
