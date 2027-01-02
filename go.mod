@@ -3,6 +3,7 @@ module github.com/AbePlays/go-chat-system-design
 go 1.27.5
 
 require (
+	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/jackc/pgx/v5 v5.14.1
 	github.com/redis/go-redis/v9 v9.24.1
 )

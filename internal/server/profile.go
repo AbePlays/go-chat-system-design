@@ -6,13 +6,15 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type Profile struct {
-	DisplayName        string
-	UserID             string
-	Username           string
-	UsernameNormalized string
+	DisplayName        string `json:"display_name"`
+	UserID             string `json:"user_id"`
+	Username           string `json:"username"`
+	UsernameNormalized string `json:"username_normalized"`
 }
 
 type profileRequest struct {
@@ -72,8 +74,53 @@ func (h *Handler) UpdateProfileHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_ = userID
-	_ = usernameNormalized
-	_ = displayName
-	http.Error(w, "profile updates are not implemented", http.StatusNotImplemented)
+	if h.db == nil {
+		http.Error(w, "profile storage is unavailable", http.StatusInternalServerError)
+		return
+	}
+
+	row := h.db.QueryRowContext(
+		r.Context(),
+		`INSERT INTO profiles (
+			user_id,
+			username,
+			username_normalized,
+			display_name
+			) VALUES ($1, $2, $3, $4)
+			ON CONFLICT (user_id) DO UPDATE
+			SET
+				username = EXCLUDED.username,
+				username_normalized = EXCLUDED.username_normalized,
+				display_name = EXCLUDED.display_name,
+				updated_at = NOW()
+			RETURNING
+				user_id,
+				username,
+				username_normalized,
+				display_name
+		`,
+		userID, strings.TrimSpace(request.Username), usernameNormalized, displayName,
+	)
+
+	var profile Profile
+	err = row.Scan(
+		&profile.UserID,
+		&profile.Username,
+		&profile.UsernameNormalized,
+		&profile.DisplayName,
+	)
+	if err != nil {
+		var pgError *pgconn.PgError
+		if errors.As(err, &pgError) && pgError.Code == "23505" {
+			http.Error(w, "username is already taken", http.StatusConflict)
+			return
+		}
+		http.Error(w, "could not update profile", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(profile); err != nil {
+		return
+	}
 }

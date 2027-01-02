@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestNormalizeUsername(t *testing.T) {
@@ -72,7 +76,7 @@ func TestUpdateProfileHandlerValidation(t *testing.T) {
 		{name: "unknown field", body: `{"username":"alice","unknown":true}`, wantStatus: http.StatusBadRequest},
 		{name: "invalid username", body: `{"username":"bad-name"}`, wantStatus: http.StatusBadRequest},
 		{name: "display name too long", body: `{"username":"alice","display_name":"` + strings.Repeat("a", 81) + `"}`, wantStatus: http.StatusBadRequest},
-		{name: "valid payload reaches stub", body: `{"username":" Alice_1 ","display_name":"Alice"}`, wantStatus: http.StatusNotImplemented},
+		{name: "valid payload reaches storage", body: `{"username":" Alice_1 ","display_name":"Alice"}`, wantStatus: http.StatusInternalServerError},
 	}
 
 	for _, test := range tests {
@@ -99,5 +103,67 @@ func TestUpdateProfileHandlerRequiresUserContext(t *testing.T) {
 
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+}
+
+func TestUpdateProfileHandlerUpsertSuccess(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create SQL mock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO profiles")).WithArgs(
+		"user-123", "Alice_1", "alice_1", "Alice",
+	).WillReturnRows(sqlmock.NewRows([]string{
+		"user_id", "username", "username_normalized", "display_name",
+	}).AddRow("user-123", "Alice_1", "alice_1", "Alice"))
+
+	handler := &Handler{db: db}
+	request := httptest.NewRequest(http.MethodPut, "/me/username", strings.NewReader(`{"username":" Alice_1 ","display_name":"Alice"}`))
+	request = request.WithContext(context.WithValue(request.Context(), userIDContextKey{}, "user-123"))
+	recorder := httptest.NewRecorder()
+
+	handler.UpdateProfileHandler(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	var profile Profile
+	if err := json.NewDecoder(recorder.Body).Decode(&profile); err != nil {
+		t.Fatalf("decode profile response: %v", err)
+	}
+	if profile.UserID != "user-123" || profile.Username != "Alice_1" ||
+		profile.UsernameNormalized != "alice_1" || profile.DisplayName != "Alice" {
+		t.Fatalf("unexpected profile: %+v", profile)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL expectations unmet: %v", err)
+	}
+}
+
+func TestUpdateProfileHandlerUsernameConflict(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create SQL mock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO profiles")).WithArgs(
+		"user-123", "alice", "alice", "",
+	).WillReturnError(&pgconn.PgError{Code: "23505", ConstraintName: "profiles_username_normalized_unique"})
+
+	handler := &Handler{db: db}
+	request := httptest.NewRequest(http.MethodPut, "/me/username", strings.NewReader(`{"username":"alice"}`))
+	request = request.WithContext(context.WithValue(request.Context(), userIDContextKey{}, "user-123"))
+	recorder := httptest.NewRecorder()
+
+	handler.UpdateProfileHandler(recorder, request)
+
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusConflict, recorder.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL expectations unmet: %v", err)
 	}
 }
