@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -116,6 +117,42 @@ func (h *Handler) UpdateProfileHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.Error(w, "could not update profile", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(profile); err != nil {
+		return
+	}
+}
+
+func (h *Handler) FindUsers(w http.ResponseWriter, r *http.Request) {
+	username := r.URL.Query().Get("username")
+	normalized, err := normalizeUsername(username)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	var profile Profile
+	err = h.db.QueryRowContext(
+		r.Context(),
+		`SELECT user_id, username, username_normalized, display_name
+		 FROM profiles
+		 WHERE username_normalized = $1`,
+		normalized,
+	).Scan(
+		&profile.UserID,
+		&profile.Username,
+		&profile.UsernameNormalized,
+		&profile.DisplayName,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "could not find user", http.StatusInternalServerError)
 		return
 	}
 

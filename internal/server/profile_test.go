@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -166,4 +168,90 @@ func TestUpdateProfileHandlerUsernameConflict(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("SQL expectations unmet: %v", err)
 	}
+}
+
+func TestFindUsers(t *testing.T) {
+	t.Run("invalid username", func(t *testing.T) {
+		handler := &Handler{}
+		request := httptest.NewRequest(http.MethodGet, "/users?username=bad-name", nil)
+		recorder := httptest.NewRecorder()
+
+		handler.FindUsers(recorder, request)
+
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+		}
+	})
+
+	t.Run("found", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("create SQL mock: %v", err)
+		}
+		defer db.Close()
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT user_id, username, username_normalized, display_name")).WithArgs(
+			"alice_1",
+		).WillReturnRows(sqlmock.NewRows([]string{
+			"user_id", "username", "username_normalized", "display_name",
+		}).AddRow("user-456", "Alice_1", "alice_1", "Alice"))
+
+		handler := &Handler{db: db}
+		request := httptest.NewRequest(http.MethodGet, "/users?username=Alice_1", nil)
+		recorder := httptest.NewRecorder()
+		handler.FindUsers(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+		}
+		var profile Profile
+		if err := json.NewDecoder(recorder.Body).Decode(&profile); err != nil {
+			t.Fatalf("decode profile response: %v", err)
+		}
+		if profile.UserID != "user-456" || profile.Username != "Alice_1" {
+			t.Fatalf("unexpected profile: %+v", profile)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("SQL expectations unmet: %v", err)
+		}
+	})
+
+	t.Run("not found", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("create SQL mock: %v", err)
+		}
+		defer db.Close()
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT user_id, username, username_normalized, display_name")).WithArgs(
+			"nobody",
+		).WillReturnError(sql.ErrNoRows)
+
+		handler := &Handler{db: db}
+		request := httptest.NewRequest(http.MethodGet, "/users?username=nobody", nil)
+		recorder := httptest.NewRecorder()
+		handler.FindUsers(recorder, request)
+
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want %d", recorder.Code, http.StatusNotFound)
+		}
+	})
+
+	t.Run("database failure", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("create SQL mock: %v", err)
+		}
+		defer db.Close()
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT user_id, username, username_normalized, display_name")).WithArgs(
+			"alice",
+		).WillReturnError(errors.New("database unavailable"))
+
+		handler := &Handler{db: db}
+		request := httptest.NewRequest(http.MethodGet, "/users?username=alice", nil)
+		recorder := httptest.NewRecorder()
+		handler.FindUsers(recorder, request)
+
+		if recorder.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+		}
+	})
 }
