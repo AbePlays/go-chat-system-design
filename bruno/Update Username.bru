@@ -1,0 +1,18 @@
+meta {
+  name: Update Username
+  type: http
+  seq: 4
+}
+
+put {
+  url: {{baseUrl}}/me/username
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "username": "alice",
+    "display_name": "Alice"
+  }
+}

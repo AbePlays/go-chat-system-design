@@ -1,0 +1,17 @@
+meta {
+  name: Create Direct Conversation
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/conversations/direct
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "user_id": "{{targetUserId}}"
+  }
+}

@@ -1,0 +1,15 @@
+meta {
+  name: Auth Start
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/auth/start
+  body: none
+  auth: none
+}
+
+script:post-response {
+  expect([302, 303]).to.include(res.getStatus());
+}
