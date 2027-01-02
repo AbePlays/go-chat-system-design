@@ -46,7 +46,10 @@ func NewHandler(c Config, db *sql.DB, sessions SessionStore) http.Handler {
 	mux.Handle("GET /me", h.requireAuth(http.HandlerFunc(h.MeHandler)))
 	mux.Handle("PUT /me/username", h.requireAuth(http.HandlerFunc(h.UpdateProfileHandler)))
 	mux.Handle("GET /users", h.requireAuth(http.HandlerFunc(h.FindUsers)))
+
+	// conversations
 	mux.Handle("POST /conversations/direct", h.requireAuth(http.HandlerFunc(h.CreateDirectConversationHandler)))
+	mux.Handle("GET /conversations", h.requireAuth(http.HandlerFunc(h.GetConversations)))
 
 	// auth
 	mux.HandleFunc("GET /auth/start", h.HandleAuthStart)

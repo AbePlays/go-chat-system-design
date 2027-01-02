@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -16,6 +17,18 @@ type directConversationRequest struct {
 
 type directConversationResponse struct {
 	ConversationID string `json:"conversation_id"`
+}
+
+type conversationUser struct {
+	UserID      string `json:"user_id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+}
+
+type conversationSummary struct {
+	ConversationID string           `json:"conversation_id"`
+	CreatedAt      time.Time        `json:"created_at"`
+	OtherUser      conversationUser `json:"other_user"`
 }
 
 func (h *Handler) CreateDirectConversationHandler(w http.ResponseWriter, r *http.Request) {
@@ -181,4 +194,57 @@ func compareUUID(left, right uuid.UUID) int {
 		}
 	}
 	return 0
+}
+
+func (h *Handler) GetConversations(w http.ResponseWriter, r *http.Request) {
+	userID, ok := AuthenticatedUserID(r.Context())
+	if !ok {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	rows, err := h.db.QueryContext(r.Context(), `
+		SELECT c.id, c.created_at, other.user_id, other.username, other.display_name
+		FROM conversation_members current_member
+		JOIN conversations c
+			ON c.id = current_member.conversation_id AND c.type = 'direct'
+		JOIN conversation_members other_member
+			ON other_member.conversation_id = c.id
+			AND other_member.left_at IS NULL
+			AND other_member.user_id <> current_member.user_id
+		JOIN profiles other ON other.user_id = other_member.user_id
+		WHERE current_member.user_id = $1 AND current_member.left_at IS NULL
+		ORDER BY c.created_at DESC, c.id DESC
+	`, userID)
+	if err != nil {
+		http.Error(w, "could not load conversations", http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+
+	items := make([]conversationSummary, 0)
+	for rows.Next() {
+		var item conversationSummary
+		if err := rows.Scan(
+			&item.ConversationID,
+			&item.CreatedAt,
+			&item.OtherUser.UserID,
+			&item.OtherUser.Username,
+			&item.OtherUser.DisplayName,
+		); err != nil {
+			http.Error(w, "could not load conversations", http.StatusInternalServerError)
+			return
+		}
+		items = append(items, item)
+	}
+
+	if err := rows.Err(); err != nil {
+		http.Error(w, "could not load conversations", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(items); err != nil {
+		return
+	}
 }
