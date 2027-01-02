@@ -255,3 +255,224 @@ func TestGetConversationsReturnsEmptyArrayWhenNoneExist(t *testing.T) {
 		t.Fatalf("SQL expectations unmet: %v", err)
 	}
 }
+
+func TestSendMessageValidation(t *testing.T) {
+	senderUserID := "00000000-0000-0000-0000-000000000123"
+	conversationID := "10000000-0000-0000-0000-000000000001"
+	clientMessageID := "20000000-0000-0000-0000-000000000001"
+
+	tests := []struct {
+		name           string
+		conversationID string
+		body           string
+		wantStatus     int
+	}{
+		{name: "invalid conversation UUID", conversationID: "not-a-uuid", body: `{"client_message_id":"` + clientMessageID + `","body":"hello"}`, wantStatus: http.StatusBadRequest},
+		{name: "malformed JSON", conversationID: conversationID, body: `{`, wantStatus: http.StatusBadRequest},
+		{name: "unknown field", conversationID: conversationID, body: `{"client_message_id":"` + clientMessageID + `","body":"hello","extra":true}`, wantStatus: http.StatusBadRequest},
+		{name: "missing client ID", conversationID: conversationID, body: `{"body":"hello"}`, wantStatus: http.StatusBadRequest},
+		{name: "invalid client UUID", conversationID: conversationID, body: `{"client_message_id":"bad","body":"hello"}`, wantStatus: http.StatusBadRequest},
+		{name: "empty body", conversationID: conversationID, body: `{"client_message_id":"` + clientMessageID + `","body":"   "}`, wantStatus: http.StatusBadRequest},
+		{name: "body too long", conversationID: conversationID, body: `{"client_message_id":"` + clientMessageID + `","body":"` + strings.Repeat("a", 4001) + `"}`, wantStatus: http.StatusBadRequest},
+		{name: "valid payload reaches storage", conversationID: conversationID, body: `{"client_message_id":"` + clientMessageID + `","body":"hello"}`, wantStatus: http.StatusInternalServerError},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler := &Handler{}
+			request := httptest.NewRequest(http.MethodPost, "/conversations/"+test.conversationID+"/messages", strings.NewReader(test.body))
+			request.SetPathValue("id", test.conversationID)
+			request = request.WithContext(context.WithValue(request.Context(), userIDContextKey{}, senderUserID))
+			recorder := httptest.NewRecorder()
+
+			handler.SendMessage(recorder, request)
+
+			if recorder.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d; body: %s", recorder.Code, test.wantStatus, recorder.Body.String())
+			}
+		})
+	}
+}
+
+func TestSendMessageRequiresUserContext(t *testing.T) {
+	handler := &Handler{}
+	request := httptest.NewRequest(http.MethodPost, "/conversations/10000000-0000-0000-0000-000000000001/messages", strings.NewReader(`{"client_message_id":"20000000-0000-0000-0000-000000000001","body":"hello"}`))
+	request.SetPathValue("id", "10000000-0000-0000-0000-000000000001")
+	recorder := httptest.NewRecorder()
+
+	handler.SendMessage(recorder, request)
+
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+}
+
+func TestSendMessageNew(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create SQL mock: %v", err)
+	}
+	defer db.Close()
+
+	senderID := "00000000-0000-0000-0000-000000000123"
+	conversationID := "10000000-0000-0000-0000-000000000001"
+	clientMessageID := "20000000-0000-0000-0000-000000000001"
+	messageID := "30000000-0000-0000-0000-000000000001"
+	createdAt := time.Date(2027, time.January, 2, 20, 30, 0, 0, time.UTC)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS (")).WithArgs(conversationID, senderID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO messages")).WithArgs(
+		conversationID, senderID, clientMessageID, "hello",
+	).WillReturnRows(sqlmock.NewRows([]string{
+		"id", "conversation_id", "sender_id", "client_message_id", "body", "created_at",
+	}).AddRow(messageID, conversationID, senderID, clientMessageID, "hello", createdAt))
+	mock.ExpectCommit()
+
+	handler := &Handler{db: db}
+	request := httptest.NewRequest(http.MethodPost, "/conversations/"+conversationID+"/messages", strings.NewReader(
+		`{"client_message_id":"`+clientMessageID+`","body":"hello"}`,
+	))
+	request.SetPathValue("id", conversationID)
+	request = request.WithContext(context.WithValue(request.Context(), userIDContextKey{}, senderID))
+	recorder := httptest.NewRecorder()
+
+	handler.SendMessage(recorder, request)
+
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusCreated, recorder.Body.String())
+	}
+	var message messageResponse
+	if err := json.NewDecoder(recorder.Body).Decode(&message); err != nil {
+		t.Fatalf("decode message response: %v", err)
+	}
+	if message.ID != messageID || message.ConversationID != conversationID || message.SenderID != senderID ||
+		message.ClientMessageID != clientMessageID || message.Body != "hello" || !message.CreatedAt.Equal(createdAt) {
+		t.Fatalf("unexpected message: %+v", message)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL expectations unmet: %v", err)
+	}
+}
+
+func TestSendMessageRetry(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create SQL mock: %v", err)
+	}
+	defer db.Close()
+
+	senderID := "00000000-0000-0000-0000-000000000123"
+	conversationID := "10000000-0000-0000-0000-000000000001"
+	clientMessageID := "20000000-0000-0000-0000-000000000001"
+	messageID := "30000000-0000-0000-0000-000000000001"
+	createdAt := time.Date(2027, time.January, 2, 20, 30, 0, 0, time.UTC)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS (")).WithArgs(conversationID, senderID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO messages")).WithArgs(
+		conversationID, senderID, clientMessageID, "hello",
+	).WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, conversation_id, sender_id, client_message_id, body, created_at")).WithArgs(
+		senderID, clientMessageID,
+	).WillReturnRows(sqlmock.NewRows([]string{
+		"id", "conversation_id", "sender_id", "client_message_id", "body", "created_at",
+	}).AddRow(messageID, conversationID, senderID, clientMessageID, "hello", createdAt))
+	mock.ExpectCommit()
+
+	handler := &Handler{db: db}
+	request := httptest.NewRequest(http.MethodPost, "/conversations/"+conversationID+"/messages", strings.NewReader(
+		`{"client_message_id":"`+clientMessageID+`","body":"hello"}`,
+	))
+	request.SetPathValue("id", conversationID)
+	request = request.WithContext(context.WithValue(request.Context(), userIDContextKey{}, senderID))
+	recorder := httptest.NewRecorder()
+
+	handler.SendMessage(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL expectations unmet: %v", err)
+	}
+}
+
+func TestSendMessageRetryMismatch(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create SQL mock: %v", err)
+	}
+	defer db.Close()
+
+	senderID := "00000000-0000-0000-0000-000000000123"
+	conversationID := "10000000-0000-0000-0000-000000000001"
+	clientMessageID := "20000000-0000-0000-0000-000000000001"
+	createdAt := time.Date(2027, time.January, 2, 20, 30, 0, 0, time.UTC)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS (")).WithArgs(conversationID, senderID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO messages")).WithArgs(
+		conversationID, senderID, clientMessageID, "different",
+	).WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, conversation_id, sender_id, client_message_id, body, created_at")).WithArgs(
+		senderID, clientMessageID,
+	).WillReturnRows(sqlmock.NewRows([]string{
+		"id", "conversation_id", "sender_id", "client_message_id", "body", "created_at",
+	}).AddRow("30000000-0000-0000-0000-000000000001", "10000000-0000-0000-0000-000000000002", senderID, clientMessageID, "original", createdAt))
+	mock.ExpectRollback()
+
+	handler := &Handler{db: db}
+	request := httptest.NewRequest(http.MethodPost, "/conversations/"+conversationID+"/messages", strings.NewReader(
+		`{"client_message_id":"`+clientMessageID+`","body":"different"}`,
+	))
+	request.SetPathValue("id", conversationID)
+	request = request.WithContext(context.WithValue(request.Context(), userIDContextKey{}, senderID))
+	recorder := httptest.NewRecorder()
+
+	handler.SendMessage(recorder, request)
+
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusConflict, recorder.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL expectations unmet: %v", err)
+	}
+}
+
+func TestSendMessageNonMember(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create SQL mock: %v", err)
+	}
+	defer db.Close()
+
+	senderID := "00000000-0000-0000-0000-000000000123"
+	conversationID := "10000000-0000-0000-0000-000000000001"
+	clientMessageID := "20000000-0000-0000-0000-000000000001"
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS (")).WithArgs(conversationID, senderID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectRollback()
+
+	handler := &Handler{db: db}
+	request := httptest.NewRequest(http.MethodPost, "/conversations/"+conversationID+"/messages", strings.NewReader(
+		`{"client_message_id":"`+clientMessageID+`","body":"hello"}`,
+	))
+	request.SetPathValue("id", conversationID)
+	request = request.WithContext(context.WithValue(request.Context(), userIDContextKey{}, senderID))
+	recorder := httptest.NewRecorder()
+
+	handler.SendMessage(recorder, request)
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusForbidden, recorder.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL expectations unmet: %v", err)
+	}
+}

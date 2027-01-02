@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -29,6 +30,162 @@ type conversationSummary struct {
 	ConversationID string           `json:"conversation_id"`
 	CreatedAt      time.Time        `json:"created_at"`
 	OtherUser      conversationUser `json:"other_user"`
+}
+
+type sendMessageRequest struct {
+	ClientMessageID string `json:"client_message_id"`
+	Body            string `json:"body"`
+}
+
+type messageResponse struct {
+	ID              string    `json:"id"`
+	ConversationID  string    `json:"conversation_id"`
+	SenderID        string    `json:"sender_id"`
+	ClientMessageID string    `json:"client_message_id"`
+	Body            string    `json:"body"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
+	senderUserID, ok := AuthenticatedUserID(r.Context())
+	if !ok {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if _, err := uuid.Parse(senderUserID); err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	conversationID := r.PathValue("id")
+	if _, err := uuid.Parse(conversationID); err != nil {
+		http.Error(w, "invalid conversation_id", http.StatusBadRequest)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+
+	var request sendMessageRequest
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid request payload", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		http.Error(w, "invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if _, err := uuid.Parse(request.ClientMessageID); err != nil {
+		http.Error(w, "invalid client_message_id", http.StatusBadRequest)
+		return
+	}
+
+	body := strings.TrimSpace(request.Body)
+	bodyLength := len([]rune(body))
+	if bodyLength < 1 || bodyLength > 4000 {
+		http.Error(w, "message body must be between 1 and 4000 characters", http.StatusBadRequest)
+		return
+	}
+
+	if h.db == nil {
+		http.Error(w, "message storage is unavailable", http.StatusInternalServerError)
+		return
+	}
+
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "could not send message", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+
+	var activeMember bool
+	if err := tx.QueryRowContext(
+		r.Context(),
+		`SELECT EXISTS (
+			SELECT 1
+			FROM conversation_members
+			WHERE conversation_id = $1 AND user_id = $2 AND left_at IS NULL
+		)`,
+		conversationID,
+		senderUserID,
+	).Scan(&activeMember); err != nil {
+		http.Error(w, "could not verify conversation membership", http.StatusInternalServerError)
+		return
+	}
+	if !activeMember {
+		http.Error(w, "you are not an active member of this conversation", http.StatusForbidden)
+		return
+	}
+
+	var message messageResponse
+	status := http.StatusCreated
+	err = tx.QueryRowContext(
+		r.Context(),
+		`INSERT INTO messages (
+			conversation_id,
+			sender_id,
+			client_message_id,
+			body
+		) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (sender_id, client_message_id) DO NOTHING
+		RETURNING id, conversation_id, sender_id, client_message_id, body, created_at`,
+		conversationID,
+		senderUserID,
+		request.ClientMessageID,
+		body,
+	).Scan(
+		&message.ID,
+		&message.ConversationID,
+		&message.SenderID,
+		&message.ClientMessageID,
+		&message.Body,
+		&message.CreatedAt,
+	)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "could not send message", http.StatusInternalServerError)
+		return
+	}
+
+	if errors.Is(err, sql.ErrNoRows) {
+		status = http.StatusOK
+		err = tx.QueryRowContext(
+			r.Context(),
+			`SELECT id, conversation_id, sender_id, client_message_id, body, created_at
+			 FROM messages
+			 WHERE sender_id = $1 AND client_message_id = $2`,
+			senderUserID,
+			request.ClientMessageID,
+		).Scan(
+			&message.ID,
+			&message.ConversationID,
+			&message.SenderID,
+			&message.ClientMessageID,
+			&message.Body,
+			&message.CreatedAt,
+		)
+		if err != nil {
+			http.Error(w, "could not resolve message retry", http.StatusInternalServerError)
+			return
+		}
+		if message.ConversationID != conversationID || message.Body != body {
+			http.Error(w, "client_message_id was already used with different message data", http.StatusConflict)
+			return
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "could not send message", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(message); err != nil {
+		return
+	}
 }
 
 func (h *Handler) CreateDirectConversationHandler(w http.ResponseWriter, r *http.Request) {
