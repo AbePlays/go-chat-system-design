@@ -188,6 +188,88 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (h *Handler) GetMessages(w http.ResponseWriter, r *http.Request) {
+	userID, ok := AuthenticatedUserID(r.Context())
+	if !ok {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if _, err := uuid.Parse(userID); err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	conversationID := r.PathValue("id")
+	if _, err := uuid.Parse(conversationID); err != nil {
+		http.Error(w, "invalid conversation_id", http.StatusBadRequest)
+		return
+	}
+	if h.db == nil {
+		http.Error(w, "message storage is unavailable", http.StatusInternalServerError)
+		return
+	}
+
+	var activeMember bool
+	if err := h.db.QueryRowContext(
+		r.Context(),
+		`SELECT EXISTS (
+			SELECT 1
+			FROM conversation_members
+			WHERE conversation_id = $1 AND user_id = $2 AND left_at IS NULL
+		)`,
+		conversationID,
+		userID,
+	).Scan(&activeMember); err != nil {
+		http.Error(w, "could not verify conversation membership", http.StatusInternalServerError)
+		return
+	}
+	if !activeMember {
+		http.Error(w, "you are not an active member of this conversation", http.StatusForbidden)
+		return
+	}
+
+	rows, err := h.db.QueryContext(
+		r.Context(),
+		`SELECT id, conversation_id, sender_id, client_message_id, body, created_at
+		 FROM messages
+		 WHERE conversation_id = $1
+		 ORDER BY created_at ASC, id ASC
+		 LIMIT 100`,
+		conversationID,
+	)
+	if err != nil {
+		http.Error(w, "could not load messages", http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+
+	messages := make([]messageResponse, 0)
+	for rows.Next() {
+		var message messageResponse
+		if err := rows.Scan(
+			&message.ID,
+			&message.ConversationID,
+			&message.SenderID,
+			&message.ClientMessageID,
+			&message.Body,
+			&message.CreatedAt,
+		); err != nil {
+			http.Error(w, "could not load messages", http.StatusInternalServerError)
+			return
+		}
+		messages = append(messages, message)
+	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, "could not load messages", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(messages); err != nil {
+		return
+	}
+}
+
 func (h *Handler) CreateDirectConversationHandler(w http.ResponseWriter, r *http.Request) {
 	senderUserID, ok := AuthenticatedUserID(r.Context())
 	if !ok {

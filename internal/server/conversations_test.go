@@ -476,3 +476,91 @@ func TestSendMessageNonMember(t *testing.T) {
 		t.Fatalf("SQL expectations unmet: %v", err)
 	}
 }
+
+func TestGetMessagesReturnsMessages(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create SQL mock: %v", err)
+	}
+	defer db.Close()
+
+	userID := "00000000-0000-0000-0000-000000000123"
+	conversationID := "10000000-0000-0000-0000-000000000001"
+	clientMessageID := "20000000-0000-0000-0000-000000000001"
+	messageID := "30000000-0000-0000-0000-000000000001"
+	createdAt := time.Date(2027, time.January, 2, 20, 30, 0, 0, time.UTC)
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS (")).WithArgs(conversationID, userID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, conversation_id, sender_id, client_message_id, body, created_at")).
+		WithArgs(conversationID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "conversation_id", "sender_id", "client_message_id", "body", "created_at",
+		}).AddRow(messageID, conversationID, userID, clientMessageID, "hello", createdAt))
+
+	handler := &Handler{db: db}
+	request := httptest.NewRequest(http.MethodGet, "/conversations/"+conversationID+"/messages", nil)
+	request.SetPathValue("id", conversationID)
+	request = request.WithContext(context.WithValue(request.Context(), userIDContextKey{}, userID))
+	recorder := httptest.NewRecorder()
+
+	handler.GetMessages(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	var messages []messageResponse
+	if err := json.NewDecoder(recorder.Body).Decode(&messages); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("message count = %d, want 1", len(messages))
+	}
+	if messages[0].ID != messageID || messages[0].Body != "hello" || !messages[0].CreatedAt.Equal(createdAt) {
+		t.Fatalf("unexpected message: %+v", messages[0])
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL expectations unmet: %v", err)
+	}
+}
+
+func TestGetMessagesReturnsEmptyArray(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create SQL mock: %v", err)
+	}
+	defer db.Close()
+
+	userID := "00000000-0000-0000-0000-000000000123"
+	conversationID := "10000000-0000-0000-0000-000000000001"
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS (")).WithArgs(conversationID, userID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, conversation_id, sender_id, client_message_id, body, created_at")).
+		WithArgs(conversationID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "conversation_id", "sender_id", "client_message_id", "body", "created_at",
+		}))
+
+	handler := &Handler{db: db}
+	request := httptest.NewRequest(http.MethodGet, "/conversations/"+conversationID+"/messages", nil)
+	request.SetPathValue("id", conversationID)
+	request = request.WithContext(context.WithValue(request.Context(), userIDContextKey{}, userID))
+	recorder := httptest.NewRecorder()
+
+	handler.GetMessages(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	var messages []messageResponse
+	if err := json.NewDecoder(recorder.Body).Decode(&messages); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	if messages == nil || len(messages) != 0 {
+		t.Fatalf("messages = %#v, want an empty array", messages)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL expectations unmet: %v", err)
+	}
+}
