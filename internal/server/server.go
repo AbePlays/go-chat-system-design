@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -27,6 +28,7 @@ type Config struct {
 
 type Handler struct {
 	config   Config
+	db       *sql.DB
 	sessions SessionStore
 }
 
@@ -36,8 +38,8 @@ type SessionStore interface {
 	Delete(ctx context.Context, token string) error
 }
 
-func NewHandler(c Config, sessions SessionStore) http.Handler {
-	h := Handler{config: c, sessions: sessions}
+func NewHandler(c Config, db *sql.DB, sessions SessionStore) http.Handler {
+	h := Handler{config: c, db: db, sessions: sessions}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", HealthzHandler)
 	mux.Handle("GET /{$}", h.requireAuth(http.HandlerFunc(IndexHandler)))
@@ -89,22 +91,22 @@ func HealthzHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func MeHandler(w http.ResponseWriter, r *http.Request) {
-	userId, ok := AuthenticatedUserID(r.Context())
+	userID, ok := AuthenticatedUserID(r.Context())
 	if !ok {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]string{"user_id": userId}); err != nil {
+	if err := json.NewEncoder(w).Encode(map[string]string{"user_id": userID}); err != nil {
 		return
 	}
 }
 
-func NewServer(c Config, sessions SessionStore) *http.Server {
+func NewServer(c Config, db *sql.DB, sessions SessionStore) *http.Server {
 	return &http.Server{
 		Addr:              c.Addr,
-		Handler:           NewHandler(c, sessions),
+		Handler:           NewHandler(c, db, sessions),
 		IdleTimeout:       c.IdleTimeout,
 		ReadHeaderTimeout: c.ReadHeaderTimeout,
 	}
@@ -113,6 +115,6 @@ func NewServer(c Config, sessions SessionStore) *http.Server {
 type userIDContextKey struct{}
 
 func AuthenticatedUserID(ctx context.Context) (string, bool) {
-	userId, ok := ctx.Value(userIDContextKey{}).(string)
-	return userId, ok
+	userID, ok := ctx.Value(userIDContextKey{}).(string)
+	return userID, ok
 }

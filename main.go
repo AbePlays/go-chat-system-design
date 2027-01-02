@@ -109,7 +109,7 @@ func main() {
 	}
 	defer sessions.Close()
 
-	httpServer := server.NewServer(c, sessions)
+	httpServer := server.NewServer(c, db, sessions)
 	log.Printf("chat server listening on %s", c.Addr)
 
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

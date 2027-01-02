@@ -160,7 +160,7 @@ func TestAuthLogoutRevokesSessionAndExpiresCookie(t *testing.T) {
 
 func TestNewHandlerProtectsIndexAndKeepsHealthPublic(t *testing.T) {
 	sessions := &fakeSessionStore{userID: "user-123", token: "valid-token"}
-	handler := NewHandler(Config{}, sessions)
+	handler := NewHandler(Config{}, nil, sessions)
 
 	tests := []struct {
 		name       string
@@ -196,7 +196,7 @@ func TestNewHandlerProtectsIndexAndKeepsHealthPublic(t *testing.T) {
 
 func TestMeRequiresSessionAndReturnsUserID(t *testing.T) {
 	sessions := &fakeSessionStore{userID: "user-123", token: "valid-token"}
-	handler := NewHandler(Config{}, sessions)
+	handler := NewHandler(Config{}, nil, sessions)
 
 	t.Run("rejects missing session", func(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/me", nil)
