@@ -493,7 +493,7 @@ func TestGetMessagesReturnsMessages(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS (")).WithArgs(conversationID, userID).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, conversation_id, sender_id, client_message_id, body, created_at")).
-		WithArgs(conversationID).
+		WithArgs(conversationID, 50).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "conversation_id", "sender_id", "client_message_id", "body", "created_at",
 		}).AddRow(messageID, conversationID, userID, clientMessageID, "hello", createdAt))
@@ -537,7 +537,7 @@ func TestGetMessagesReturnsEmptyArray(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS (")).WithArgs(conversationID, userID).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, conversation_id, sender_id, client_message_id, body, created_at")).
-		WithArgs(conversationID).
+		WithArgs(conversationID, 50).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "conversation_id", "sender_id", "client_message_id", "body", "created_at",
 		}))
@@ -563,4 +563,45 @@ func TestGetMessagesReturnsEmptyArray(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("SQL expectations unmet: %v", err)
 	}
+}
+
+func TestParseMessageHistoryRequest(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/messages", nil)
+		parsed, err := parseMessageHistoryRequest(request)
+		if err != nil {
+			t.Fatalf("parse history request: %v", err)
+		}
+		if parsed.Limit != 50 || parsed.Before != nil {
+			t.Fatalf("parsed request = %+v", parsed)
+		}
+	})
+
+	t.Run("limit and cursor", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/messages?limit=25&before=2027-01-02T20:30:00Z,30000000-0000-0000-0000-000000000001", nil)
+		parsed, err := parseMessageHistoryRequest(request)
+		if err != nil {
+			t.Fatalf("parse history request: %v", err)
+		}
+		if parsed.Limit != 25 || parsed.Before == nil {
+			t.Fatalf("parsed request = %+v", parsed)
+		}
+		if parsed.Before.MessageID != "30000000-0000-0000-0000-000000000001" {
+			t.Fatalf("cursor message ID = %q", parsed.Before.MessageID)
+		}
+	})
+
+	t.Run("invalid limit", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/messages?limit=101", nil)
+		if _, err := parseMessageHistoryRequest(request); err == nil {
+			t.Fatal("invalid limit returned no error")
+		}
+	})
+
+	t.Run("invalid cursor", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/messages?before=bad,bad", nil)
+		if _, err := parseMessageHistoryRequest(request); err == nil {
+			t.Fatal("invalid cursor returned no error")
+		}
+	})
 }

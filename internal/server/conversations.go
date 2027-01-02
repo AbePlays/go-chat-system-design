@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,6 +45,46 @@ type messageResponse struct {
 	ClientMessageID string    `json:"client_message_id"`
 	Body            string    `json:"body"`
 	CreatedAt       time.Time `json:"created_at"`
+}
+
+type messageCursor struct {
+	CreatedAt time.Time
+	MessageID string
+}
+
+type messageHistoryRequest struct {
+	Limit  int
+	Before *messageCursor
+}
+
+func parseMessageHistoryRequest(r *http.Request) (messageHistoryRequest, error) {
+	request := messageHistoryRequest{Limit: 50}
+
+	if value := r.URL.Query().Get("limit"); value != "" {
+		limit, err := strconv.Atoi(value)
+		if err != nil || limit < 1 || limit > 100 {
+			return messageHistoryRequest{}, errors.New("limit must be between 1 and 100")
+		}
+		request.Limit = limit
+	}
+
+	if value := r.URL.Query().Get("before"); value != "" {
+		parts := strings.Split(value, ",")
+		if len(parts) != 2 {
+			return messageHistoryRequest{}, errors.New("before must use <RFC3339 timestamp>,<message UUID>")
+		}
+		createdAt, err := time.Parse(time.RFC3339Nano, parts[0])
+		if err != nil {
+			return messageHistoryRequest{}, errors.New("before has an invalid timestamp")
+		}
+		messageID := strings.TrimSpace(parts[1])
+		if _, err := uuid.Parse(messageID); err != nil {
+			return messageHistoryRequest{}, errors.New("before has an invalid message UUID")
+		}
+		request.Before = &messageCursor{CreatedAt: createdAt, MessageID: messageID}
+	}
+
+	return request, nil
 }
 
 func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
@@ -194,6 +235,11 @@ func (h *Handler) GetMessages(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
+	historyRequest, err := parseMessageHistoryRequest(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if _, err := uuid.Parse(userID); err != nil {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
@@ -228,15 +274,33 @@ func (h *Handler) GetMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := h.db.QueryContext(
-		r.Context(),
-		`SELECT id, conversation_id, sender_id, client_message_id, body, created_at
-		 FROM messages
-		 WHERE conversation_id = $1
-		 ORDER BY created_at ASC, id ASC
-		 LIMIT 100`,
-		conversationID,
-	)
+	var rows *sql.Rows
+	if historyRequest.Before == nil {
+		rows, err = h.db.QueryContext(
+			r.Context(),
+			`SELECT id, conversation_id, sender_id, client_message_id, body, created_at
+			 FROM messages
+			 WHERE conversation_id = $1
+			 ORDER BY created_at DESC, id DESC
+			 LIMIT $2`,
+			conversationID,
+			historyRequest.Limit,
+		)
+	} else {
+		rows, err = h.db.QueryContext(
+			r.Context(),
+			`SELECT id, conversation_id, sender_id, client_message_id, body, created_at
+			 FROM messages
+			 WHERE conversation_id = $1
+			   AND (created_at, id) < ($2, $3)
+			 ORDER BY created_at DESC, id DESC
+			 LIMIT $4`,
+			conversationID,
+			historyRequest.Before.CreatedAt,
+			historyRequest.Before.MessageID,
+			historyRequest.Limit,
+		)
+	}
 	if err != nil {
 		http.Error(w, "could not load messages", http.StatusInternalServerError)
 		return
@@ -262,6 +326,10 @@ func (h *Handler) GetMessages(w http.ResponseWriter, r *http.Request) {
 	if err := rows.Err(); err != nil {
 		http.Error(w, "could not load messages", http.StatusInternalServerError)
 		return
+	}
+
+	for left, right := 0, len(messages)-1; left < right; left, right = left+1, right-1 {
+		messages[left], messages[right] = messages[right], messages[left]
 	}
 
 	w.Header().Set("Content-Type", "application/json")
