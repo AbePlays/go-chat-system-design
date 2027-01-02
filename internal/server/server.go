@@ -43,7 +43,7 @@ func NewHandler(c Config, db *sql.DB, sessions SessionStore) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", HealthzHandler)
 	mux.Handle("GET /{$}", h.requireAuth(http.HandlerFunc(IndexHandler)))
-	mux.Handle("GET /me", h.requireAuth(http.HandlerFunc(MeHandler)))
+	mux.Handle("GET /me", h.requireAuth(http.HandlerFunc(h.MeHandler)))
 	mux.Handle("PUT /me/username", h.requireAuth(http.HandlerFunc(h.UpdateProfileHandler)))
 
 	// auth
@@ -91,15 +91,37 @@ func HealthzHandler(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
-func MeHandler(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) MeHandler(w http.ResponseWriter, r *http.Request) {
 	userID, ok := AuthenticatedUserID(r.Context())
 	if !ok {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 
+	var profile Profile
+	err := h.db.QueryRowContext(
+		r.Context(),
+		`SELECT user_id, username, username_normalized, display_name
+		 FROM profiles
+		 WHERE user_id = $1`,
+		userID,
+	).Scan(
+		&profile.UserID,
+		&profile.Username,
+		&profile.UsernameNormalized,
+		&profile.DisplayName,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "profile not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "could not load profile", http.StatusInternalServerError)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]string{"user_id": userID}); err != nil {
+	if err := json.NewEncoder(w).Encode(profile); err != nil {
 		return
 	}
 }

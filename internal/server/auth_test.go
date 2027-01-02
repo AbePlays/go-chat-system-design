@@ -2,16 +2,19 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/AbePlays/go-chat-system-design/internal/session"
+	"github.com/DATA-DOG/go-sqlmock"
 )
 
 type fakeSessionStore struct {
@@ -194,9 +197,14 @@ func TestNewHandlerProtectsIndexAndKeepsHealthPublic(t *testing.T) {
 	}
 }
 
-func TestMeRequiresSessionAndReturnsUserID(t *testing.T) {
+func TestMeRequiresSessionAndReturnsProfile(t *testing.T) {
 	sessions := &fakeSessionStore{userID: "user-123", token: "valid-token"}
-	handler := NewHandler(Config{}, nil, sessions)
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create SQL mock: %v", err)
+	}
+	defer db.Close()
+	handler := NewHandler(Config{}, db, sessions)
 
 	t.Run("rejects missing session", func(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/me", nil)
@@ -209,7 +217,13 @@ func TestMeRequiresSessionAndReturnsUserID(t *testing.T) {
 		}
 	})
 
-	t.Run("returns authenticated user ID", func(t *testing.T) {
+	t.Run("returns profile", func(t *testing.T) {
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT user_id, username, username_normalized, display_name")).WithArgs(
+			"user-123",
+		).WillReturnRows(sqlmock.NewRows([]string{
+			"user_id", "username", "username_normalized", "display_name",
+		}).AddRow("user-123", "Alice_1", "alice_1", "Alice"))
+
 		request := httptest.NewRequest(http.MethodGet, "/me", nil)
 		request.AddCookie(&http.Cookie{Name: chatSessionCookieName, Value: "valid-token"})
 		recorder := httptest.NewRecorder()
@@ -223,16 +237,49 @@ func TestMeRequiresSessionAndReturnsUserID(t *testing.T) {
 			t.Fatalf("Content-Type = %q, want application/json", contentType)
 		}
 
-		var payload struct {
-			UserID string `json:"user_id"`
-		}
-		if err := json.NewDecoder(recorder.Body).Decode(&payload); err != nil {
+		var profile Profile
+		if err := json.NewDecoder(recorder.Body).Decode(&profile); err != nil {
 			t.Fatalf("decode /me response: %v", err)
 		}
-		if payload.UserID != "user-123" {
-			t.Fatalf("user_id = %q, want user-123", payload.UserID)
+		if profile.UserID != "user-123" || profile.Username != "Alice_1" ||
+			profile.UsernameNormalized != "alice_1" || profile.DisplayName != "Alice" {
+			t.Fatalf("unexpected profile: %+v", profile)
 		}
 	})
+
+	t.Run("returns not found", func(t *testing.T) {
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT user_id, username, username_normalized, display_name")).WithArgs(
+			"user-123",
+		).WillReturnError(sql.ErrNoRows)
+
+		request := httptest.NewRequest(http.MethodGet, "/me", nil)
+		request.AddCookie(&http.Cookie{Name: chatSessionCookieName, Value: "valid-token"})
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want %d", recorder.Code, http.StatusNotFound)
+		}
+	})
+
+	t.Run("returns database failure", func(t *testing.T) {
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT user_id, username, username_normalized, display_name")).WithArgs(
+			"user-123",
+		).WillReturnError(errors.New("database unavailable"))
+
+		request := httptest.NewRequest(http.MethodGet, "/me", nil)
+		request.AddCookie(&http.Cookie{Name: chatSessionCookieName, Value: "valid-token"})
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+		}
+	})
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("SQL expectations unmet: %v", err)
+	}
 }
 
 func TestAuthCallbackPersistsSessionInRedis(t *testing.T) {
